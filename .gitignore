@@ -1,0 +1,19 @@
+# Local build outputs and VM state
+lg-client-build/
+state/
+*.log
+*.iso
+*.tar.gz
+*.qcow2
+*.raw
+*.img
+*.fd
+
+# External Looking Glass host installer, downloaded locally when needed
+LookingGlass-Host-B7.exe
+
+# Editor and OS noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
