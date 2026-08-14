@@ -1,87 +1,124 @@
-# Windows External-SSD + RTX VFIO
+# Laptop VM GPU Passthrough
 
-Date checked: 2026-03-23 (Asia/Kolkata)
+<p align="center">
+  <img src="assets/hero.png" alt="Laptop VM GPU Passthrough - Windows on the dGPU while Linux stays on the iGPU" width="100%">
+</p>
 
-## What is true on this machine
+<p align="center">
+  <strong>Run a Windows VM on a laptop dGPU while the Linux desktop stays on the iGPU.</strong>
+</p>
 
-- External Windows install is on `/dev/disk/by-id/ata-SSD_AAAA0000000000330596` -> `/dev/sda`.
-- NVIDIA GPU and NVIDIA HDMI audio are isolated in IOMMU group `13`.
-- Internal laptop panel is on AMD (`eDP-1`).
-- HDMI is on NVIDIA (`card1-HDMI-A-1`), so that HDMI output belongs to the guest while the GPU VM is running.
-- `supergfxctl` is present and reports support for `Integrated`, `Hybrid`, and `Vfio`.
+<p align="center">
+  <img alt="Shell" src="https://img.shields.io/badge/scripts-Bash-4EAA25">
+  <img alt="Libvirt" src="https://img.shields.io/badge/VM-libvirt%20%2B%20QEMU-6f42c1">
+  <img alt="VFIO" src="https://img.shields.io/badge/GPU-VFIO-f59e0b">
+  <img alt="Looking Glass" src="https://img.shields.io/badge/display-Looking%20Glass%20%2F%20SPICE-0ea5e9">
+</p>
 
-## What was wrong with the old setup
+## What It Does
 
-- One script was doing raw PCI driver surgery (`gpu-isolate-now.sh`).
-- Another script was mutating libvirt XML on the fly with `sed`.
-- The safe-mode VM and the GPU VM were really two different hardware profiles, but they were being treated like one mutable definition.
-- That is how you end up with black-screen / cursor-only states, invalid libvirt XML, and inconsistent behavior between Hyprland, supergfxd, and libvirt.
+This repo packages a laptop GPU-passthrough workflow for hybrid graphics systems:
 
-## What changed
+- Linux keeps the integrated GPU for the host desktop.
+- A Windows 11 VM receives the NVIDIA dGPU through VFIO.
+- libvirt profiles keep safe/debug/GPU modes separate.
+- Looking Glass or SPICE can be used as a fallback display path.
+- Reboot-time VFIO setup and rollback scripts are included for systems where live switching is unreliable.
 
-- `win11-gpu-vfio.sh` now uses two explicit libvirt profiles:
-  - `profiles/Windows11-GPU-pass.xml`
-  - `profiles/Windows11-GPU-safe.xml`
-- GPU mode switching now prefers `supergfxctl -m Vfio` first.
-- Raw manual unbind is no longer the default path. It is only used if you explicitly ask for it with `prepare-gpu --manual`.
-- `gpu-isolate-now.sh` is now just a compatibility wrapper around the main script.
-- The main script now knows the Omarchy-specific recovery path:
-  - `stage-omarchy-vfio` stages an `Integrated` boot plus Omarchy's safety files, then you reboot.
-  - `stage-omarchy-hybrid` stages a return to normal `Hybrid` boot, then you reboot.
+It is meant as a reproducible starting point, not a universal one-click installer. Laptop VFIO depends on your exact GPU wiring, IOMMU groups, firmware, and display outputs.
 
-## Main commands
+## Included
+
+```text
+win11-gpu-vfio.sh          main VM control script
+profiles/                 libvirt XML profiles for safe, GPU, and debug modes
+boot-vfio-setup.sh         stage reboot-time VFIO binding
+boot-vfio-revert.sh        remove reboot-time VFIO binding
+gpu-passthrough-toggle.sh  status and mode helper
+looking-glass-client.sh    launch Looking Glass against the running VM
+make-looking-glass-tools-iso.sh
+looking-glass-tools/       guest setup note for the generated ISO
+```
+
+## Requirements
+
+- Linux with KVM, QEMU, libvirt, and virt-manager or virsh.
+- Hybrid graphics laptop with a host iGPU and a passthrough-capable dGPU.
+- IOMMU enabled in firmware.
+- A Windows VM or physical Windows disk prepared for libvirt use.
+- Optional: `supergfxctl` for supported hybrid graphics mode switching.
+- Optional: Looking Glass B7 client/host tools.
+
+Useful Arch packages:
 
 ```bash
-cd /home/dux/Work/tries/experiments/windows11-gpu-vfio-2026-03-23
+sudo pacman -S qemu-full libvirt virt-manager dnsmasq edk2-ovmf bridge-utils
+```
+
+Enable libvirt:
+
+```bash
+sudo systemctl enable --now libvirtd
+sudo usermod -aG libvirt,kvm "$USER"
+```
+
+Log out and back in after changing groups.
+
+## Quick Start
+
+Clone the repo:
+
+```bash
+git clone https://github.com/dakshdoesdev/Laptop-VM-GPU-PASSTHROUGH.git
+cd Laptop-VM-GPU-PASSTHROUGH
+```
+
+Check current state:
+
+```bash
 ./win11-gpu-vfio.sh status
-./win11-gpu-vfio.sh start --lg
-./looking-glass-client.sh
+```
+
+Start the safe VM profile first:
+
+```bash
 ./win11-gpu-vfio.sh start --safe
+```
+
+When the safe profile works, try the passthrough profile:
+
+```bash
 ./win11-gpu-vfio.sh stop
 ./win11-gpu-vfio.sh prepare-gpu
 ./win11-gpu-vfio.sh start --gpu
+```
+
+Stop and restore the host:
+
+```bash
+./win11-gpu-vfio.sh stop
 ./win11-gpu-vfio.sh restore-host
-./win11-gpu-vfio.sh stage-omarchy-vfio
-./win11-gpu-vfio.sh stage-omarchy-hybrid
-sudo ./boot-vfio-setup.sh
-sudo ./boot-vfio-revert.sh
-sudo ./install-looking-glass-acl-hook.sh
 ```
 
 ## Looking Glass
 
-Use this path if you want the Windows VM on the laptop screen instead of an external HDMI monitor.
+Use this when you want to view the Windows VM on the laptop screen instead of relying only on an external monitor.
 
-What changed for this:
-
-- `start --lg` is now an alias for the passthrough+SPICE fallback profile.
-- The VM profiles now mount a small ISO at `/var/tmp/windows11-gpu-vfio-2026-03-23/looking-glass-tools.iso`.
-- That ISO is generated locally and contains:
-  - `looking-glass-host-setup.exe`
-  - `README.txt`
-- The Looking Glass host installer is not committed to this repo. Download the B7 host archive from the official Looking Glass release/install docs, place it next to `make-looking-glass-tools-iso.sh` as `LookingGlass-Host-B7.exe`, then run `./make-looking-glass-tools-iso.sh`.
-- `looking-glass-client.sh` first checks for an optional local client build at:
-  - `lg-client-build/looking-glass/src/looking-glass-B7/client/build-codex/looking-glass-client`
-- If no local client exists, it uses `/usr/bin/looking-glass-client`.
-
-One-time host-side setup:
+Install the ACL hook once:
 
 ```bash
-cd /home/dux/Work/tries/experiments/windows11-gpu-vfio-2026-03-23
 sudo ./install-looking-glass-acl-hook.sh
 ```
 
-This installs a tiny libvirt hook that grants user `dux` read/write access to `/dev/shm/looking-glass` every time the VM starts.
+Generate the guest tools ISO:
 
-Guest-side setup:
+```bash
+# Download the Looking Glass B7 host archive from the official project first.
+# Save it here as: LookingGlass-Host-B7.exe
+./make-looking-glass-tools-iso.sh
+```
 
-1. Start safe mode first if the guest app is not installed yet:
-   - `./win11-gpu-vfio.sh start --safe`
-2. Open the VM in `virt-manager`.
-3. Inside Windows, open the generated `LGTOOLS` CD and run `looking-glass-host-setup.exe` as Administrator.
-4. Reboot the Windows guest after the installer finishes.
-
-Normal Looking Glass flow:
+Start the VM with the Looking Glass/SPICE profile:
 
 ```bash
 ./win11-gpu-vfio.sh stop
@@ -89,50 +126,24 @@ Normal Looking Glass flow:
 ./looking-glass-client.sh
 ```
 
-Important:
-
-- Looking Glass lets you see and control Windows on the Linux laptop screen.
-- It does not change the physical wiring of the laptop.
-- Official Looking Glass docs still require the guest GPU to have a connected display.
-- On this Lenovo, that means the passed-through RTX may still need an HDMI sink or dummy plug even if you are viewing the VM through Looking Glass.
+The repository does not include `LookingGlass-Host-B7.exe` or built client binaries. Download/build those locally.
 
 ## Reboot-Time VFIO
 
-Use this path if the live `supergfxctl -> Vfio` handoff keeps failing.
+Use this only if live switching cannot move the dGPU to VFIO cleanly.
 
-What it stages:
-
-- a Limine cmdline drop-in for `amd_iommu=on iommu=pt`
-- early `vfio` modules in `mkinitcpio`
-- a clean `/etc/modprobe.d/vfio.conf` with your RTX GPU and audio IDs
-- a `vfio-pci` softdep override
-- disables `supergfxd` on future boots so it does not fight the boot-time VFIO bind
-
-Commands:
+Stage VFIO boot:
 
 ```bash
-cd /home/dux/Work/tries/experiments/windows11-gpu-vfio-2026-03-23
 sudo ./boot-vfio-setup.sh
 sudo reboot
 ```
 
-After reboot:
+After reboot, verify both GPU functions are bound to `vfio-pci`:
 
 ```bash
 lspci -nnk -s 01:00.0
 lspci -nnk -s 01:00.1
-```
-
-Both devices should show:
-
-```text
-Kernel driver in use: vfio-pci
-```
-
-Only after that should you start the VM:
-
-```bash
-./win11-gpu-vfio.sh start --gpu
 ```
 
 Rollback:
@@ -142,73 +153,28 @@ sudo ./boot-vfio-revert.sh
 sudo reboot
 ```
 
-## Blind Boot Debug
+## Safety Notes
 
-If the VM starts and the passed-through HDMI stays black, use the debug profile:
+- Review the XML profiles before importing them.
+- Update disk paths, PCI addresses, memory, CPU topology, and firmware paths for your machine.
+- Do not run the boot-time VFIO setup until you understand how to revert it.
+- Keep a second login path available when testing GPU handoff.
+- Do not commit VM disks, ISO images, firmware blobs, logs, or Looking Glass binaries.
+
+## Verification
+
+The published repo was checked with:
 
 ```bash
-./win11-gpu-vfio.sh stop
-./win11-gpu-vfio.sh start --gpu-debug
+bash -n *.sh
+xmllint --noout profiles/*.xml
+git diff --check
 ```
 
-Then open the SPICE display with `virt-manager` or `remote-viewer` using the URI printed by the script. That lets you inspect Windows while the RTX is still attached to the guest.
+## References
 
-## Recommended flow
-
-1. Boot into your normal AMD-only Hyprland session.
-2. Check state:
-   - `./win11-gpu-vfio.sh status`
-3. If the status still says `supergfx_mode: Hybrid` and `supergfx_pending_mode: Vfio`, do not keep retrying logout.
-   - Run `./win11-gpu-vfio.sh stage-omarchy-vfio`
-   - Reboot
-4. After reboot, log in and check state again:
-   - `./win11-gpu-vfio.sh status`
-5. If you want the debug/safe VM:
-   - `./win11-gpu-vfio.sh start --safe`
-6. If you want full passthrough:
-   - `./win11-gpu-vfio.sh stop`
-   - `./win11-gpu-vfio.sh prepare-gpu`
-   - `./win11-gpu-vfio.sh start --gpu`
-7. When done:
-   - `./win11-gpu-vfio.sh stop`
-   - `./win11-gpu-vfio.sh restore-host`
-8. If you want normal Linux hybrid mode back on future boots:
-   - `./win11-gpu-vfio.sh stage-omarchy-hybrid`
-   - Reboot
-
-## About the black screen + cursor problem
-
-- The old manual unbind path is the most likely reason for the TTY black-screen behavior.
-- On this laptop, the cleaner path is to let `supergfxctl` move the dGPU to `Vfio` mode and let libvirt start the GPU profile from a known XML file.
-- On this Omarchy install, `Hybrid -> Vfio` may not complete through logout alone. The reliable path is:
-  - stage `Integrated` boot
-  - reboot
-  - request `Vfio` from that clean session
-- If `prepare-gpu` still fails, the script now stops and shows what still has open NVIDIA handles instead of blindly forcing the device away from the host.
-
-## Online findings that matter here
-
-- `supergfxctl` documents that switching between `Integrated` and `Vfio` is intended to be instant on supported laptops.
-- The long-running Optimus laptop dGPU passthrough guide notes that laptop passthrough is model-specific, and external output only works on machines where the physical port is actually wired to the dGPU.
-- That same guide also notes that some laptops still need extra VBIOS / ROM work when the guest boots but the external screen stays black.
-
-Your local DRM state already confirms the important part: HDMI on this Lenovo is wired to NVIDIA. So if the guest still boots blind after a clean VFIO handoff, the next suspect is guest-side GPU init or laptop VBIOS behavior, not Hyprland display routing.
-
-## Sources
-
-- Omarchy local NVIDIA config:
-  - `/home/dux/.local/share/omarchy/install/config/hardware/nvidia.sh`
-- Omarchy local VFIO sleep hook:
-  - `/home/dux/.local/share/omarchy/default/systemd/system-sleep/force-igpu`
-- supergfxctl manual:
-  - https://asus-linux.org/manual/supergfxctl-manual/
-- libvirt domain XML format:
-  - https://www.libvirt.org/formatdomain.html
-- Linux VFIO docs:
-  - https://docs.kernel.org/driver-api/vfio.html
-- Looking Glass B7 client install:
-  - https://looking-glass.io/docs/B7/install_client/
-- Looking Glass B7 libvirt install:
-  - https://looking-glass.io/docs/B7/install_libvirt/
-- Optimus laptop dGPU passthrough guide:
-  - https://gist.github.com/Misairu-G/616f7b2756c488148b7309addc940b28
+- [libvirt domain XML](https://www.libvirt.org/formatdomain.html)
+- [Linux VFIO documentation](https://docs.kernel.org/driver-api/vfio.html)
+- [Looking Glass B7 client install](https://looking-glass.io/docs/B7/install_client/)
+- [Looking Glass B7 libvirt install](https://looking-glass.io/docs/B7/install_libvirt/)
+- [supergfxctl manual](https://asus-linux.org/manual/supergfxctl-manual/)
